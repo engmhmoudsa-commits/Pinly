@@ -1,0 +1,28 @@
+name: Bug report
+description: Report a reproducible Pinly problem
+title: "[Bug] "
+body:
+  - type: input
+    id: environment
+    attributes:
+      label: Pinly version, Windows build, and package type
+      placeholder: "1.0.0-beta.7 · Windows 10 22H2 · Portable"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Use a blank test window and omit personal paths or content.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: media
+    attributes:
+      label: Optional screenshots or logs with personal details removed

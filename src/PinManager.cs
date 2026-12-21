@@ -18,6 +18,10 @@ namespace Pinly
         internal long TryPlainUnpinAfter;
         internal IntPtr Window => new IntPtr(Handle);
         internal const string Marker = "Pinly.Window.32CA7E54-B209-4A8D-ACB1-9BF9D512AC09";
+        internal const string ConfirmationMarker = Marker + ".Confirmed";
+
+        internal bool HasConfirmationMarker() =>
+            Native.GetProp(Window, ConfirmationMarker) == new IntPtr(Token);
 
         internal bool MatchesMarker() => Token != 0 && Native.GetProp(Window, Marker) == new IntPtr(Token) &&
             Native.GetWindowThreadProcessId(Window, out uint pid) == Thread && pid == Process &&
@@ -54,11 +58,12 @@ namespace Pinly
             foreach (var record in previous)
             {
                 if (record == null || !record.CanRestore()) continue;
-                if (!record.Confirmed || !Native.IsTopmost(record.Window))
+                if ((!record.Confirmed && !record.HasConfirmationMarker()) || !Native.IsTopmost(record.Window))
                 {
-                    Native.RemoveProp(record.Window, PinRecord.Marker);
+                    ClearMarkers(record);
                     continue;
                 }
+                record.Confirmed = true;
                 records[record.Window] = record;
                 Release(record);
             }
@@ -128,6 +133,9 @@ namespace Pinly
                 }
                 else if (!record.Confirmed && topmost)
                 {
+                    if (!record.CanRestore()) continue;
+                    // A matching in-window receipt survives an interrupted or failed journal write.
+                    Native.SetProp(record.Window, PinRecord.ConfirmationMarker, new IntPtr(record.Token));
                     record.Confirmed = true;
                     changed = true;
                     if (record.CancelPending) Release(record);
@@ -197,7 +205,7 @@ namespace Pinly
         {
             if (!waitingForSelection.TryGetValue(hwnd, out var released)) return;
             waitingForSelection.Remove(hwnd);
-            if (!records.ContainsKey(hwnd) && released.MatchesMarker()) Native.RemoveProp(hwnd, PinRecord.Marker);
+            if (!records.ContainsKey(hwnd)) ClearMarkers(released);
         }
 
         private static bool CanSelect(IntPtr hwnd) => hwnd != IntPtr.Zero && hwnd != Native.GetShellWindow() &&
@@ -254,8 +262,15 @@ namespace Pinly
 
         private void Forget(PinRecord record)
         {
-            if (record.MatchesMarker()) Native.RemoveProp(record.Window, PinRecord.Marker);
+            ClearMarkers(record);
             records.Remove(record.Window);
+        }
+
+        private static void ClearMarkers(PinRecord record)
+        {
+            if (!record.MatchesMarker()) return;
+            if (record.HasConfirmationMarker()) Native.RemoveProp(record.Window, PinRecord.ConfirmationMarker);
+            Native.RemoveProp(record.Window, PinRecord.Marker);
         }
 
         private bool Save()

@@ -92,6 +92,12 @@ namespace Pinly
         internal void ClearProcessCache() => processes.Clear();
         internal void Remove(IntPtr hwnd) { checkedSlots.Remove(hwnd); customSlots.Remove(hwnd); }
 
+        internal void WindowCreated(IntPtr hwnd)
+        {
+            Remove(hwnd);
+            if (Native.GetWindowThreadProcessId(hwnd, out uint pid) != 0) processes.Remove(pid);
+        }
+
         internal bool MarkCaptionChanged(IntPtr hwnd)
         {
             if (!customSlots.TryGetValue(hwnd, out var slot) || slot.Dirty) return false;

@@ -73,10 +73,16 @@ public sealed class MsiDatabase : IDisposable
         finally { MsiCloseHandle(summary); }
     }
 
-    public void AddStream(string name, string path)
+    public void AddBinary(string name, string path) =>
+        AddBinaryRow("SELECT `Name`, `Data` FROM `Binary`", name, path);
+
+    public void AddStream(string name, string path) =>
+        AddBinaryRow("SELECT `Name`, `Data` FROM `_Streams`", name, path);
+
+    private void AddBinaryRow(string query, string name, string path)
     {
         uint view;
-        Check(MsiDatabaseOpenView(database, "SELECT `Name`, `Data` FROM `_Streams`", out view), "open MSI streams");
+        Check(MsiDatabaseOpenView(database, query, out view), "open MSI binary table");
         uint record = MsiCreateRecord(2);
         try
         {

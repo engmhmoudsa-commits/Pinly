@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en" dir="ltr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Pinly keeps a Windows window above the others with one click. Download the portable version or installer.">
+  <meta name="color-scheme" content="light dark">
+  <meta property="og:title" content="Pinly · Public Beta">
+  <meta property="og:description" content="Keep windows on top with one click from the title bar or use the tray menu.">
+  <meta property="og:image" content="https://engmhmoudsa-commits.github.io/Pinly/assets/social-preview.png">
+  <title>Pinly · Keep a window on top</title>
+  <link rel="icon" href="assets/Pinly.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="site.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main" data-en="Skip to content" data-ar="انتقل إلى المحتوى">Skip to content</a>
+  <header class="bar">
+    <div class="wrap top">
+      <a class="brand" href="#" aria-label="Pinly"><img src="assets/Pinly.svg" width="33" height="33" alt="">Pinly</a>
+      <nav aria-label="Site" data-en-label="Site" data-ar-label="الموقع">
+        <a href="#how" data-en="How it works" data-ar="طريقة الاستخدام">How it works</a>
+        <a href="#settings" data-en="Settings" data-ar="الإعدادات">Settings</a>
+        <a href="#faq" data-en="FAQ" data-ar="الأسئلة">FAQ</a>
+      </nav>
+      <div class="top-actions">
+        <button id="locale" type="button" aria-label="Switch to Arabic">العربية</button>
+        <button id="theme" type="button" data-en="Theme: System" data-ar="المظهر: النظام">Theme: System</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div class="intro">
+          <p class="eyebrow" data-en="Window pinning for Windows x64" data-ar="تثبيت النوافذ على Windows x64">Window pinning for Windows x64</p>
+          <h1 data-en="Your windows. One click. Always on top." data-ar="نافذتك في الأمام. بضغطة واحدة.">Your windows. One click. Always on top.</h1>
+          <p class="lead" data-en="Keep notes, a calculator, or a reference in view while you work. Click the pin beside the window controls to keep it on top." data-ar="خلّ ملاحظاتك أو الحاسبة أو مرجعك ظاهرًا وأنت تشتغل. اضغط الدبوس بجوار أزرار النافذة لتبقى في الأمام.">Keep notes, a calculator, or a reference in view while you work. Click the pin beside the window controls to keep it on top.</p>
+          <div class="downloads" id="download">
+            <a class="button primary" href="https://github.com/engmhmoudsa-commits/Pinly/releases/download/v1.0.0-beta.7/Pinly-1.0.0-beta.7-Portable-x64.zip" data-en="Download Portable ZIP" data-ar="تحميل النسخة المحمولة">Download Portable ZIP</a>
+            <a class="button secondary" href="https://github.com/engmhmoudsa-commits/Pinly/releases/download/v1.0.0-beta.7/Pinly-1.0.0-beta.7-Setup-x64.msi" data-en="MSI installer" data-ar="مثبّت MSI">MSI installer</a>
+          </div>
+          <p class="release-note" data-en="Public beta.7 · Unsigned · Windows x64" data-ar="الإصدار العام beta.7 · غير موقّع · Windows x64">Public beta.7 · Unsigned · Windows x64</p>
+        </div>
+
+        <section class="demo" aria-labelledby="demo-title">
+          <div class="demo-top">
+            <h2 id="demo-title" data-en="Try the pin" data-ar="جرّب الدبوس">Try the pin</h2>
+            <span data-en="Interactive demo" data-ar="محاكاة تفاعلية">Interactive demo</span>
+          </div>
+          <div class="desktop" id="desktop">
+            <div class="sample sample-work" aria-hidden="true">
+              <div class="sample-bar" data-en="Workspace" data-ar="مساحة العمل">Workspace</div>
+              <div class="sample-lines"><i></i><i></i><i></i></div>
+            </div>
+            <div class="sample sample-note">
+              <div class="sample-bar">
+                <span data-en="Quick notes" data-ar="ملاحظات سريعة">Quick notes</span>
+                <button class="pin" id="pin" type="button" aria-pressed="false" aria-label="Pin notes above the workspace">
+                  <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4h6l-1.2 3.5v3.3l2.7 3H7.5l2.7-3V7.5L9 4Z M12 14v6"/></svg>
+                </button>
+              </div>
+              <div class="sample-note-body" data-en="Keep this in view." data-ar="خلّ هالملاحظة في الأمام.">Keep this in view.</div>
+            </div>
+          </div>
+          <p class="demo-status" id="demo-status" aria-live="polite" data-en="Click the pin to bring the note above the workspace." data-ar="اضغط الدبوس عشان تخلي الملاحظة فوق مساحة العمل.">Click the pin to bring the note above the workspace.</p>
+        </section>
+      </div>
+    </section>
+
+    <section class="wrap section" id="how">
+      <p class="eyebrow" data-en="Quick start" data-ar="بدء سريع">Quick start</p>
+      <h2 data-en="From download to your first pin" data-ar="من التنزيل إلى أول تثبيت">From download to your first pin</h2>
+      <ol class="steps">
+        <li><h3 data-en="Open Pinly" data-ar="شغّل Pinly">Open Pinly</h3><p data-en="Extract the ZIP and run Pinly.exe. The tray icon appears beside the clock." data-ar="فك ضغط الحزمة وشغّل Pinly.exe. تظهر الأيقونة بجوار الساعة.">Extract the ZIP and run Pinly.exe. The tray icon appears beside the clock.</p></li>
+        <li><h3 data-en="Click the pin" data-ar="اضغط الدبوس">Click the pin</h3><p data-en="Pin a window from its title bar. Click the pin again to release it." data-ar="ثبّت نافذة من شريط عنوانها. اضغط الدبوس مرة ثانية لفك التثبيت.">Pin a window from its title bar. Click the pin again to release it.</p></li>
+        <li><h3 data-en="Use the tray if needed" data-ar="استخدم قائمة الأيقونة إذا احتجت">Use the tray if needed</h3><p data-en="If no pin appears, open the tray icon and choose Pin a window." data-ar="إذا ما ظهر الدبوس، افتح قائمة الأيقونة واختر تثبيت نافذة.">If no pin appears, open the tray icon and choose Pin a window.</p></li>
+      </ol>
+    </section>
+
+    <section class="settings-band section" id="settings">
+      <div class="wrap settings-grid">
+        <div>
+          <p class="eyebrow" data-en="Settings" data-ar="الإعدادات">Settings</p>
+          <h2 data-en="Set it up your way" data-ar="اضبط الدبوس على طريقتك">Set it up your way</h2>
+          <ul class="settings-list">
+            <li data-en="Choose English or Arabic and Light, Dark, or System appearance." data-ar="اختر العربية أو الإنجليزية، والمظهر الفاتح أو الداكن أو حسب النظام.">Choose English or Arabic and Light, Dark, or System appearance.</li>
+            <li data-en="Preview pin width and spacing before saving." data-ar="عاين عرض الدبوس والمسافة قبل الحفظ.">Preview pin width and spacing before saving.</li>
+            <li data-en="Manage exclusions and sign-in startup." data-ar="اضبط الاستثناءات والتشغيل عند تسجيل الدخول.">Manage exclusions and sign-in startup.</li>
+          </ul>
+        </div>
+        <figure>
+          <img id="settings-shot" src="assets/settings-en-light.png" alt="Pinly settings window" width="776" height="564" loading="lazy">
+          <figcaption data-en="Pinly beta.7 settings window." data-ar="نافذة إعدادات Pinly beta.7.">Pinly beta.7 settings window.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section class="wrap section faq" id="faq">
+      <div>
+        <p class="eyebrow" data-en="Before you download" data-ar="قبل التنزيل">Before you download</p>
+        <h2 data-en="Common questions" data-ar="أسئلة شائعة">Common questions</h2>
+        <p data-en="Pinly works offline and keeps its settings on your device." data-ar="يعمل Pinly دون اتصال ويحفظ الإعدادات على جهازك.">Pinly works offline and keeps its settings on your device.</p>
+      </div>
+      <div class="questions">
+        <details open><summary data-en="Which versions of Windows are covered?" data-ar="ما إصدارات Windows المغطّاة؟">Which versions of Windows are covered?</summary><p data-en="The public download targets Windows x64 with .NET Framework 4.8 or later. Testing covers Windows 10 22H2. Windows 11 was not tested for this release." data-ar="التنزيل العام يستهدف Windows x64 مع ‎.NET Framework 4.8 أو أحدث. أُجريت اختبارات على Windows 10 22H2. لم يُختبر Windows 11 في هذا الإصدار.">The public download targets Windows x64 with .NET Framework 4.8 or later. Testing covers Windows 10 22H2. Windows 11 was not tested for this release.</p></details>
+        <details><summary data-en="Why is there no pin on this window?" data-ar="ليش ما ظهر الدبوس هنا؟">Why is there no pin on this window?</summary><p data-en="Pinly needs a safe spot in the title bar. For an eligible window, the tray has a Pin a window command." data-ar="يحتاج Pinly مساحة آمنة في شريط العنوان. إذا كانت النافذة مؤهلة، تقدر تثبّتها من قائمة الأيقونة.">Pinly needs a safe spot in the title bar. For an eligible window, the tray has a Pin a window command.</p></details>
+        <details><summary data-en="How do I update from beta.6?" data-ar="كيف أحدّث من beta.6؟">How do I update from beta.6?</summary><p data-en="Open the beta.7 MSI. Your settings and sign-in startup are kept." data-ar="افتح مثبّت MSI لـbeta.7. تبقى إعداداتك وخيار بدء التشغيل محفوظين.">Open the beta.7 MSI. Your settings and sign-in startup are kept.</p></details>
+        <details><summary data-en="What does an unsigned beta mean?" data-ar="وش يعني إصدار تجريبي غير موقّع؟">What does an unsigned beta mean?</summary><p data-en="The download has no code signature, so Windows may show a reputation warning. Compare the SHA-256 listed in the GitHub release before running it." data-ar="الملف بلا توقيع رقمي وقد يعرض Windows تنبيه سمعة. تقدر تقارن بصمة SHA-256 من صفحة الإصدار قبل التشغيل.">The download has no code signature, so Windows may show a reputation warning. Compare the SHA-256 listed in the GitHub release before running it.</p></details>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap foot">
+    <a class="brand" href="#"><img src="assets/Pinly.svg" width="28" height="28" alt="">Pinly</a>
+    <a href="https://github.com/engmhmoudsa-commits/Pinly">engmhmoudsa-commits</a>
+    <a href="https://github.com/engmhmoudsa-commits/Pinly/blob/main/LICENSE" data-en="Freeware · Source-available" data-ar="مجاني للاستخدام · المصدر متاح">Freeware · Source-available</a>
+    <a href="https://github.com/engmhmoudsa-commits/Pinly/releases/tag/v1.0.0-beta.7" data-en="Release and checksums" data-ar="الإصدار والبصمات">Release and checksums</a>
+    <a href="https://github.com/engmhmoudsa-commits/Pinly/issues" data-en="Report an issue" data-ar="الإبلاغ عن مشكلة">Report an issue</a>
+  </footer>
+</body>
+</html>

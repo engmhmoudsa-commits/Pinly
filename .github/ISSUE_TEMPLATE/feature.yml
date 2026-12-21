@@ -1,0 +1,16 @@
+name: Feature suggestion
+description: Suggest an improvement to Pinly or its workflow
+title: "[Idea] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is the problem you are trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How should Pinly help?
+    validations:
+      required: true

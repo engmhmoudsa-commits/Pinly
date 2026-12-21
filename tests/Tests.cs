@@ -9,7 +9,7 @@ using System.Windows.Forms;
 
 namespace Pinly
 {
-    internal static class Tests
+    internal static partial class Tests
     {
         private static int failures;
         private static string state;
@@ -24,6 +24,12 @@ namespace Pinly
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             if (args.Length > 0 && args[0] == "inspect") return Inspect();
+            if (args.Length > 0 && args[0] == "measure-refresh") return MeasureRefresh();
+            if (args.Length == 2 && args[0] == "capture-ui") return CaptureUi(args[1]);
+            if (args.Length == 2 && args[0] == "capture-general") return CaptureUi(args[1], true);
+            if (args.Length == 1 && args[0] == "compat-notepad") return CheckNotepad();
+            if (args.Length == 3 && args[0] == "compat-browser") return CheckBrowser(args[1], args[2]);
+            if (args.Length == 2 && args[0] == "capture-active-title") return CaptureActiveTitle(args[1]);
             if (args.Length > 1 && args[0] == "settings")
             {
                 using (var form = new SettingsForm(new Settings { Language = args[1], Theme = args.Length > 2 ? args[2] : "system" }, false))
@@ -31,6 +37,15 @@ namespace Pinly
                 return 0;
             }
             if (args.Length >= 2 && args[0] == "fixture") return RunFixture(args);
+            if (args.Length == 2 && args[0] == "maintenance-fixture")
+            {
+                using (var receiver = new MaintenanceReceiver())
+                {
+                    PublishFixture(args[1], receiver.Handle);
+                    Application.Run();
+                }
+                return 0;
+            }
             if (args.Length == 3 && args[0] == "crash-pin")
             {
                 var hwnd = new IntPtr(long.Parse(args[1]));
@@ -44,9 +59,19 @@ namespace Pinly
             Directory.CreateDirectory(state);
             try
             {
+                bool releaseSmoke = args.Length == 1 && args[0] == "release-smoke";
                 TestState();
-                TestCustomCaption();
+                if (KeyboardShortcut.Available && !releaseSmoke) TestShortcuts();
+                if (!KeyboardShortcut.Available) TestDeferredShortcut();
+                if (!releaseSmoke) TestCustomCaption();
                 TestWindows();
+                if (!releaseSmoke)
+                {
+                    TestRecoveryBoundaries();
+                    TestNewWindowIdentity();
+                    TestMaintenanceTargets();
+                }
+                CheckSettingsUi();
             }
             catch (Exception exception) { Console.WriteLine("ERROR " + exception); failures++; }
             finally { Directory.Delete(state, true); }
@@ -67,6 +92,212 @@ namespace Pinly
             store.Write("settings.json", settings);
             Check("atomic settings replacement", store.Read<Settings>("settings.json").Exclusions.SequenceEqual(new[] { "example.exe" }) &&
                 !File.Exists(Path.Combine(state, "settings.json.tmp")));
+            string stale = Path.Combine(state, "settings.json.tmp");
+            File.WriteAllText(stale, "another writer");
+            store.Write("settings.json", settings);
+            Check("atomic write leaves existing temporary files owned by another writer alone",
+                File.ReadAllText(stale) == "another writer" &&
+                Directory.GetFiles(state, "settings.json.*.tmp").Length == 0);
+            File.Delete(stale);
+            const string installed = @"C:\Test\Installed\Pinly.exe";
+            const string portable = @"C:\Test\Portable\Pinly.exe";
+            Check("startup ownership requires the exact quoted executable and ignores Windows path case",
+                StateStore.OwnsStartup(installed, StateStore.StartupCommand(installed.ToUpperInvariant())) &&
+                !StateStore.OwnsStartup(installed, StateStore.StartupCommand(portable)) &&
+                !StateStore.OwnsStartup(installed, StateStore.StartupCommand(installed) + " --exit"));
+        }
+
+        private static void TestRecoveryBoundaries()
+        {
+            string journal = Path.Combine(state, "pins.json");
+            File.Delete(journal);
+            var store = new StateStore(state);
+            using (var fixture = Open("classic"))
+            {
+                IntPtr hwnd = fixture.Window;
+                uint thread = Native.GetWindowThreadProcessId(hwnd, out uint pid);
+                var identity = ProcessIdentity.Read(pid);
+                if (hwnd == IntPtr.Zero || identity == null) throw new InvalidOperationException("Recovery fixture unavailable");
+                var record = new PinRecord
+                {
+                    Handle = hwnd.ToInt64(), Process = pid, Thread = thread, Born = identity.Born,
+                    Class = Native.WindowClass(hwnd), Token = 491
+                };
+                void SetTopmost(bool topmost)
+                {
+                    Native.SetWindowPos(hwnd, topmost ? Native.Topmost : Native.NotTopmost, 0, 0, 0, 0, Native.Place | Native.Async);
+                    if (!Wait(() => Native.IsTopmost(hwnd) == topmost)) throw new InvalidOperationException("Cannot arrange recovery fixture");
+                }
+
+                Directory.CreateDirectory(journal);
+                try
+                {
+                    var blocked = new PinManager(store);
+                    string failure = null;
+                    blocked.Error += reason => failure = reason;
+                    Check("failed pending journal write prevents the pin request",
+                        !blocked.Toggle(hwnd, identity) && failure == "storage" && !blocked.Busy &&
+                        !Native.IsTopmost(hwnd) && Native.GetProp(hwnd, PinRecord.Marker) == IntPtr.Zero);
+                }
+                finally { Directory.Delete(journal); }
+
+                store.Write("pins.json", new[] { record }.ToList());
+                new PinManager(store).Recover();
+                Check("crash before installing a window marker leaves the window untouched",
+                    !Native.IsTopmost(hwnd) && Native.GetProp(hwnd, PinRecord.Marker) == IntPtr.Zero);
+
+                Native.SetProp(hwnd, PinRecord.Marker, new IntPtr(record.Token));
+                store.Write("pins.json", new[] { record }.ToList());
+                new PinManager(store).Recover();
+                Check("prepared marker with no applied request is discarded",
+                    !Native.IsTopmost(hwnd) && Native.GetProp(hwnd, PinRecord.Marker) == IntPtr.Zero);
+
+                SetTopmost(true);
+                Native.SetProp(hwnd, PinRecord.Marker, new IntPtr(record.Token));
+                store.Write("pins.json", new[] { record }.ToList());
+                new PinManager(store).Recover();
+                Check("unconfirmed topmost without a receipt is left in place",
+                    Native.IsTopmost(hwnd) && Native.GetProp(hwnd, PinRecord.Marker) == IntPtr.Zero);
+                SetTopmost(false);
+
+                SetTopmost(true);
+                Native.SetProp(hwnd, PinRecord.Marker, new IntPtr(record.Token));
+                Native.SetProp(hwnd, PinRecord.ConfirmationMarker, new IntPtr(record.Token + 1));
+                store.Write("pins.json", new[] { record }.ToList());
+                new PinManager(store).Recover();
+                Check("a different confirmation token never demotes a window", Native.IsTopmost(hwnd));
+                Native.RemoveProp(hwnd, PinRecord.ConfirmationMarker);
+                SetTopmost(false);
+
+                SetTopmost(true);
+                Native.SetProp(hwnd, PinRecord.Marker, new IntPtr(record.Token));
+                Native.SetProp(hwnd, PinRecord.ConfirmationMarker, new IntPtr(record.Token));
+                store.Write("pins.json", new[] { record }.ToList());
+                bool writeDenied = false;
+                using (File.Open(journal, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    record.Confirmed = true;
+                    try { store.Write("pins.json", new[] { record }.ToList()); }
+                    catch (IOException) { writeDenied = true; }
+                    finally { record.Confirmed = false; }
+                }
+                Check("confirmation write failure leaves the pending journal readable",
+                    writeDenied && store.Read<System.Collections.Generic.List<PinRecord>>("pins.json")?.Single().Confirmed == false);
+                var restored = new PinManager(store);
+                restored.Recover();
+                Check("receipt restores an applied pin when saving confirmation failed",
+                    Wait(() => !Native.IsTopmost(hwnd) && !restored.Busy, restored.Reconcile) &&
+                    Native.GetProp(hwnd, PinRecord.Marker) == IntPtr.Zero &&
+                    Native.GetProp(hwnd, PinRecord.ConfirmationMarker) == IntPtr.Zero);
+
+                SetTopmost(true);
+                Native.SetProp(hwnd, PinRecord.Marker, new IntPtr(record.Token));
+                Native.SetProp(hwnd, PinRecord.ConfirmationMarker, new IntPtr(record.Token));
+                record.Confirmed = true;
+                record.Born--;
+                store.Write("pins.json", new[] { record }.ToList());
+                new PinManager(store).Recover();
+                Check("both markers still require an exact process creation time", Native.IsTopmost(hwnd));
+                record.Born++;
+                store.Write("pins.json", new[] { record }.ToList());
+                restored = new PinManager(store);
+                restored.Recover();
+                Check("retry with the matching durable identity recovers and clears both markers",
+                    Wait(() => !Native.IsTopmost(hwnd) && !restored.Busy, restored.Reconcile) &&
+                    Native.GetProp(hwnd, PinRecord.ConfirmationMarker) == IntPtr.Zero);
+
+                var pinned = new PinManager(store);
+                Check("normal confirmation writes a matching window receipt",
+                    pinned.Toggle(hwnd, identity) && Wait(() => pinned.HasConfirmedPin(hwnd), pinned.Reconcile) &&
+                    Native.GetProp(hwnd, PinRecord.ConfirmationMarker) == Native.GetProp(hwnd, PinRecord.Marker) &&
+                    Native.GetProp(hwnd, PinRecord.ConfirmationMarker) != IntPtr.Zero);
+                pinned.ReleaseAll();
+                Wait(() => !pinned.Busy, pinned.Reconcile);
+            }
+        }
+
+        private static void TestNewWindowIdentity()
+        {
+            var settings = new Settings();
+            var policy = new WindowPolicy((uint)Process.GetCurrentProcess().Id, settings);
+            var pins = new PinManager(new StateStore(state));
+            using (var tracker = new Tracker(policy, pins))
+            {
+                bool eligible = true, clean = true, rejected = true;
+                for (int index = 0; index < 4; ++index)
+                {
+                    IntPtr closed;
+                    using (var replacement = Open("classic"))
+                    {
+                        closed = replacement.Window;
+                        var cached = policy.Describe(closed);
+                        policy.WindowCreated(closed);
+                        var refreshed = policy.Describe(closed);
+                        eligible &= cached != null && refreshed != null && !ReferenceEquals(cached, refreshed) &&
+                            cached.Born == refreshed.Born && policy.Eligible(closed);
+                        tracker.Refresh();
+                    }
+                    clean &= Wait(() => tracker.ButtonFor(closed) == IntPtr.Zero, tracker.Refresh);
+                    using (var next = Open("fullscreen"))
+                    {
+                        tracker.PinWindow(next.Window);
+                        rejected &= next.Window != IntPtr.Zero && !policy.Eligible(next.Window, true) &&
+                            !Native.IsTopmost(next.Window) && tracker.ButtonFor(next.Window) == IntPtr.Zero;
+                    }
+                }
+                Check("creation invalidates cached process identity and reacquires its live birth time", eligible);
+                Check("rapid close and recreation removes stale overlay handles", clean);
+                Check("recreated fullscreen targets cannot be pinned or receive a caption pin", rejected);
+            }
+        }
+
+        private sealed class MaintenanceReceiver : NativeWindow, IDisposable
+        {
+            internal MaintenanceReceiver() => CreateHandle(new CreateParams { Caption = Tracker.ReceiverCaption });
+            protected override void WndProc(ref Message message)
+            {
+                if (message.Msg == Native.Work + 1) Application.ExitThread();
+                else base.WndProc(ref message);
+            }
+            public void Dispose() => DestroyHandle();
+        }
+
+        private static void TestMaintenanceTargets()
+        {
+            Process StartTarget(string kind, out string executable)
+            {
+                var folder = Directory.CreateDirectory(Path.Combine(state, kind));
+                executable = Path.Combine(folder.FullName, "Pinly.exe");
+                File.Copy(Application.ExecutablePath, executable);
+                string ready = Path.Combine(folder.FullName, "receiver.hwnd");
+                var process = Process.Start(new ProcessStartInfo(executable, "maintenance-fixture \"" + ready + "\"")
+                    { UseShellExecute = false, CreateNoWindow = true });
+                if (Wait(() => File.Exists(ready) || process.HasExited) && !process.HasExited) return process;
+                if (!process.HasExited) process.Kill();
+                process.Dispose();
+                throw new InvalidOperationException("Maintenance fixture did not start");
+            }
+
+            using (var install = StartTarget("Installed", out string installed))
+            using (var portable = StartTarget("Portable", out string portablePath))
+            {
+                try
+                {
+                    Check("installer maintenance closes the intended executable without closing Portable",
+                        Program.StopInstalled(installed) == 0 && install.HasExited && !portable.HasExited);
+                    Check("maintenance can be retried with no matching process",
+                        Program.StopInstalled(installed) == 0 && !portable.HasExited);
+                }
+                finally
+                {
+                    Program.StopInstalled(portablePath);
+                    foreach (var process in new[] { install, portable })
+                    {
+                        if (!process.HasExited) process.Kill();
+                        process.WaitForExit();
+                    }
+                }
+            }
         }
 
         private static void TestCustomCaption()
@@ -494,6 +725,11 @@ namespace Pinly
             };
             if (mode == "fullscreen" || mode == "borderless") form.FormBorderStyle = FormBorderStyle.None;
             if (mode == "fullscreen") form.Bounds = Screen.PrimaryScreen.Bounds;
+            if (mode.StartsWith("slow-", StringComparison.Ordinal))
+            {
+                int index = int.Parse(mode.Substring(5));
+                form.Bounds = new Rectangle(80 + index % 2 * 420, 55 + index / 2 * 220, 390, 185);
+            }
             form.Shown += delegate
             {
                 if (mode == "layered") SetLayeredWindowAttributes(form.Handle, 0, 255, 2);
@@ -606,6 +842,16 @@ namespace Pinly
             protected override void WndProc(ref Message message)
             {
                 if (message.Msg == Native.Work + 5) { SetForegroundWindow(Handle); return; }
+                if (mode.StartsWith("slow-", StringComparison.Ordinal))
+                {
+                    if (message.Msg == 0x83) { message.Result = IntPtr.Zero; return; }
+                    if (message.Msg == Native.NcHitTest)
+                    {
+                        Thread.Sleep(35);
+                        message.Result = new IntPtr(1);
+                        return;
+                    }
+                }
                 if (mode == "custom" || mode == "layered")
                 {
                     if (message.Msg == 0x83) { message.Result = IntPtr.Zero; return; }

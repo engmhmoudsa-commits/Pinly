@@ -9,6 +9,9 @@ namespace Pinly
 {
     internal sealed class Tracker : NativeWindow, IDisposable
     {
+        internal const string ReceiverCaption = "Pinly event receiver";
+        internal const int ActivateMessage = Native.Work + 2;
+        internal const int OpenSettingsMessage = Native.Work + 3;
         private readonly Native.EventCallback callback;
         private readonly List<IntPtr> hooks = new List<IntPtr>();
         private readonly Dictionary<IntPtr, PinButton> buttons = new Dictionary<IntPtr, PinButton>();
@@ -21,16 +24,19 @@ namespace Pinly
         private readonly Timer fallback = new Timer { Interval = 1800 };
         private readonly Timer captionUpdate = new Timer { Interval = 180 };
         private int sweeps;
-        private bool queued, hotkeyRegistered, listeningForMouse, stopped;
-        internal bool HotkeyRegistered => hotkeyRegistered;
+        private bool queued, listeningForMouse, stopped;
+        internal readonly ShortcutRegistration Hotkey;
+        internal bool HotkeyRegistered => Hotkey.Registered;
         internal int HookCount => hooks.Count;
         internal event Action Shutdown;
+        internal event Action OpenSettings;
 
         internal Tracker(WindowPolicy policy, PinManager pins)
         {
             this.policy = policy;
             this.pins = pins;
-            CreateHandle(new CreateParams { Caption = "Pinly event receiver", ExStyle = (int)Native.Tool });
+            CreateHandle(new CreateParams { Caption = ReceiverCaption, ExStyle = (int)Native.Tool });
+            Hotkey = new ShortcutRegistration(Handle);
             Native.GetWindowThreadProcessId(Handle, out ownProcess);
             callback = WinEvent;
             Hook(Native.Foreground, Native.Foreground);
@@ -55,9 +61,8 @@ namespace Pinly
 
         internal void ApplySettings()
         {
-            if (hotkeyRegistered) Native.UnregisterHotKey(Handle, 1);
-            hotkeyRegistered = !policy.Settings.Paused && policy.Settings.Hotkey &&
-                Native.RegisterHotKey(Handle, 1, 0x4003, (uint)Keys.P); // Ctrl + Alt, without repeats.
+            bool enabled = KeyboardShortcut.Available && !policy.Settings.Paused && policy.Settings.Hotkey;
+            if (Hotkey.Prepare(policy.Settings.Shortcut, enabled)) Hotkey.Complete(true, enabled);
             if (policy.Settings.Paused) pins.CancelSelection();
             SetMouseListening(pins.WaitingForSelection);
             RequestRefresh();
@@ -94,6 +99,11 @@ namespace Pinly
                 Remove(hwnd);
             }
             else if (Native.GetAncestor(hwnd, Native.Root) != hwnd) return;
+            else if (evt == Native.Create)
+            {
+                policy.WindowCreated(hwnd);
+                Remove(hwnd);
+            }
             if ((evt == Native.State || evt == Native.ObjectShow || evt == Native.ObjectUncloaked) &&
                 policy.MarkCaptionChanged(hwnd))
                 captionUpdate.Start();
@@ -120,10 +130,19 @@ namespace Pinly
                     HandleRawMouse(message.LParam);
                     break;
                 case Native.Hotkey:
-                    if (hotkeyRegistered && !policy.Settings.Paused) Toggle(Native.GetForegroundWindow(), false);
+                    if (KeyboardShortcut.Available && Hotkey.Matches(message.WParam.ToInt32(), message.LParam.ToInt32()) &&
+                        !policy.Settings.Paused &&
+                        !Application.OpenForms.OfType<ShortcutCapture>().Any()) Toggle(Native.GetForegroundWindow(), false);
                     return;
                 case Native.Work + 1:
                     Shutdown?.Invoke();
+                    return;
+                case ActivateMessage:
+                    if (!stopped && Native.PostMessage(Handle, OpenSettingsMessage, IntPtr.Zero, IntPtr.Zero))
+                        message.Result = new IntPtr(1);
+                    return;
+                case OpenSettingsMessage:
+                    OpenSettings?.Invoke();
                     return;
                 case 0x0016: // WM_ENDSESSION
                     if (message.WParam != IntPtr.Zero) pins.ReleaseAll();
@@ -279,7 +298,7 @@ namespace Pinly
             SetMouseListening(false);
             fallback.Dispose();
             captionUpdate.Dispose();
-            if (hotkeyRegistered) Native.UnregisterHotKey(Handle, 1);
+            Hotkey.Complete(true, false);
             foreach (IntPtr hook in hooks) Native.UnhookWinEvent(hook);
             foreach (var target in buttons.Keys.ToArray()) Remove(target);
             if (Handle != IntPtr.Zero) DestroyHandle();

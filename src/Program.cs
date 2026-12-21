@@ -10,9 +10,6 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("Pinly")]
 [assembly: System.Reflection.AssemblyProduct("Pinly")]
 [assembly: System.Reflection.AssemblyDescription("Windows window pinning utility")]
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.0.0.6")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.0.0-beta.6")]
 
 namespace Pinly
 {
@@ -21,10 +18,38 @@ namespace Pinly
         [STAThread]
         private static int Main(string[] arguments)
         {
+            try { return Run(arguments); }
+            catch (Exception error)
+            {
+                StartupLog.Write("startup_error", error);
+                return ShowStartupError("Pinly could not start. See the local startup log for details.");
+            }
+        }
+
+        private static int Run(string[] arguments)
+        {
             string user;
             using (var identity = WindowsIdentity.GetCurrent()) user = identity.User.Value;
             string scope = @"Local\Pinly." + user;
-            if (arguments.Length == 1 && (arguments[0] == "--exit" || arguments[0] == "--uninstall"))
+            if (arguments.Length == 1 && arguments[0] == "--prepare-upgrade")
+                return StopInstalled(Path.Combine(Path.GetDirectoryName(StateStore.DefaultPath), "Application", "Pinly.exe"));
+            if (arguments.Length == 1 && arguments[0] == "--remove-pinly-setup")
+            {
+                string executable = Application.ExecutablePath;
+                int result = StopInstalled(executable);
+                if (result != 0) return result;
+                try { StateStore.RemoveOwnedStartup(executable); }
+                catch (UnauthorizedAccessException) { return 3; }
+                catch (System.Security.SecurityException) { return 3; }
+                catch (IOException) { return 3; }
+                return 0;
+            }
+            // Older MSIs invoke their legacy actions through the already upgraded
+            // executable during RemoveExistingProducts. Explicit uninstall of this
+            // release uses --remove-pinly-setup and still cleans up owned startup.
+            if (arguments.Length == 1 && (arguments[0] == "--uninstall" || arguments[0] == "--remove-installed" || arguments[0] == "--remove-msi"))
+                return StopInstalled(Application.ExecutablePath);
+            if (arguments.Length == 1 && arguments[0] == "--exit")
             {
                 try
                 {
@@ -37,13 +62,6 @@ namespace Pinly
                 }
                 catch (WaitHandleCannotBeOpenedException) { }
                 catch (AbandonedMutexException) { }
-                if (arguments[0] == "--uninstall")
-                {
-                    try { StateStore.SetStartup(false); }
-                    catch (UnauthorizedAccessException) { return 3; }
-                    catch (System.Security.SecurityException) { return 3; }
-                    catch (IOException) { return 3; }
-                }
                 return 0;
             }
             if (Environment.OSVersion.Version.Major < 10 || Environment.OSVersion.Version.Build < 17763)
@@ -51,30 +69,180 @@ namespace Pinly
                 MessageBox.Show("Pinly requires Windows 10 version 1809 or later.", "Pinly", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return 1;
             }
+            bool openSettings = arguments.Length == 1 && arguments[0] == "--open";
+            bool fromSetup = arguments.Length == 1 && arguments[0] == "--setup-launch";
             using (var instance = new Mutex(false, scope + ".Instance"))
             {
-                bool acquired;
-                try { acquired = instance.WaitOne(0); }
-                catch (AbandonedMutexException) { acquired = true; }
-                if (!acquired) return 0;
+                if (!Acquire(instance, 0))
+                {
+                    if (!openSettings && !fromSetup)
+                    {
+                        StartupLog.Write("duplicate_background");
+                        return 0;
+                    }
+                    int result = RouteLaunch(instance, Application.ExecutablePath);
+                    if (result >= 0) return result;
+                }
                 try
                 {
                     Application.EnableVisualStyles();
                     Application.SetCompatibleTextRenderingDefault(false);
+                    Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
                     using (var process = Process.GetCurrentProcess())
                     using (var request = new EventWaitHandle(false, EventResetMode.AutoReset, scope + ".Exit"))
                     using (var app = new PinlyContext((uint)process.Id, request))
+                    {
+                        StartupLog.Write(fromSetup ? "tray_initialized_setup" : openSettings ? "tray_initialized_start" : "tray_initialized");
+                        if (openSettings || fromSetup) app.ShowSettingsOnStart();
                         Application.Run(app);
+                    }
                     return 0;
-                }
-                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException ||
-                    error is System.Security.SecurityException || error is System.ComponentModel.Win32Exception)
-                {
-                    MessageBox.Show(error.Message, "Pinly", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    return 1;
                 }
                 finally { instance.ReleaseMutex(); }
             }
+        }
+
+        private static bool Acquire(Mutex instance, int milliseconds)
+        {
+            try { return instance.WaitOne(milliseconds); }
+            catch (AbandonedMutexException)
+            {
+                StartupLog.Write("abandoned_instance_recovered");
+                return true;
+            }
+        }
+
+        // An explicit launch of the installed copy can replace an older portable
+        // session. An automatic start never displaces another running copy.
+        private static int RouteLaunch(Mutex instance, string executable)
+        {
+            bool installed = string.Equals(executable, Path.Combine(Path.GetDirectoryName(StateStore.DefaultPath),
+                "Application", "Pinly.exe"), StringComparison.OrdinalIgnoreCase);
+            using (var self = Process.GetCurrentProcess())
+            {
+                var startup = Stopwatch.StartNew();
+                do
+                {
+                    foreach (var window in Native.WindowsInOrder())
+                    {
+                        if (Native.WindowTitle(window) != Tracker.ReceiverCaption) continue;
+                        Native.GetWindowThreadProcessId(window, out uint pid);
+                        if (pid == 0 || pid == self.Id) continue;
+                        try
+                        {
+                            using (var owner = Process.GetProcessById((int)pid))
+                            {
+                                if (owner.SessionId != self.SessionId) continue;
+                                string path = owner.MainModule?.FileName;
+                                if (path == null || !string.Equals(Path.GetFileName(path), "Pinly.exe", StringComparison.OrdinalIgnoreCase) ||
+                                    FileVersionInfo.GetVersionInfo(path).ProductName != "Pinly") continue;
+                                Native.GetWindowThreadProcessId(window, out uint currentPid);
+                                if (currentPid != pid || owner.HasExited) continue;
+
+                                bool replace = installed && !string.Equals(path, executable, StringComparison.OrdinalIgnoreCase);
+                                if (replace)
+                                {
+                                    if (!Native.PostMessage(window, Native.Work + 1, IntPtr.Zero, IntPtr.Zero)) break;
+                                    StartupLog.Write("previous_instance_shutdown_requested");
+                                    if (Acquire(instance, 4500)) return -1;
+                                    break;
+                                }
+                                Native.AllowSetForegroundWindow(pid);
+                                if (Native.SendMessageTimeout(window, Tracker.ActivateMessage, IntPtr.Zero, IntPtr.Zero,
+                                    0x22, 500, out IntPtr reply) != IntPtr.Zero && reply == new IntPtr(1))
+                                {
+                                    StartupLog.Write("existing_instance_activated");
+                                    return 0;
+                                }
+                            }
+                        }
+                        catch (Exception error) when (error is ArgumentException || error is InvalidOperationException ||
+                            error is IOException || error is UnauthorizedAccessException || error is System.ComponentModel.Win32Exception)
+                        {
+                            StartupLog.Write("instance_probe_error", error);
+                        }
+                    }
+                    if (Acquire(instance, 75)) return -1;
+                } while (startup.ElapsedMilliseconds < 1500);
+            }
+            StartupLog.Write("existing_instance_unavailable");
+            return ShowStartupError("Another copy of Pinly is running and did not respond. Close it from its tray icon, then open Pinly again.");
+        }
+
+        private static int ShowStartupError(string message)
+        {
+            MessageBox.Show(message, "Pinly", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return 1;
+        }
+
+        internal static int StopInstalled(string executable)
+        {
+            using (var self = Process.GetCurrentProcess())
+            {
+                var candidates = Process.GetProcessesByName("Pinly");
+                try
+                {
+                    foreach (var process in candidates)
+                    {
+                        if (process.Id == self.Id) continue;
+                        string path;
+                        try
+                        {
+                            if (process.SessionId != self.SessionId || process.HasExited) continue;
+                            path = process.MainModule?.FileName;
+                        }
+                        catch (System.ComponentModel.Win32Exception) { continue; }
+                        catch (InvalidOperationException) { continue; }
+                        if (!string.Equals(path, executable, StringComparison.OrdinalIgnoreCase)) continue;
+
+                        var receiver = Native.WindowsInOrder().FirstOrDefault(window =>
+                        {
+                            Native.GetWindowThreadProcessId(window, out uint pid);
+                            return pid == process.Id && Native.WindowTitle(window) == Tracker.ReceiverCaption;
+                        });
+                        if (process.HasExited) continue;
+                        if (receiver == IntPtr.Zero || !Native.PostMessage(receiver, Native.Work + 1, IntPtr.Zero, IntPtr.Zero))
+                        {
+                            // Installer custom actions can share the session without sharing the application desktop.
+                            // Use the existing session event only after identifying the running installed executable.
+                            if (!RequestInstalledExit(process)) return 2;
+                        }
+                        if (!process.WaitForExit(4000)) return 2;
+                    }
+                    return 0;
+                }
+                finally
+                {
+                    foreach (var process in candidates) process.Dispose();
+                }
+            }
+        }
+        private static bool RequestInstalledExit(Process process)
+        {
+            string eventName;
+            using (var identity = WindowsIdentity.GetCurrent())
+                eventName = @"Local\Pinly." + identity.User.Value + ".Exit";
+
+            // The Run entry can start Pinly while the old MSI is being removed.
+            // Give that process time to register the exit event.
+            var startup = Stopwatch.StartNew();
+            do
+            {
+                try
+                {
+                    using (var signal = EventWaitHandle.OpenExisting(eventName))
+                    {
+                        if (!process.HasExited) signal.Set();
+                        return true;
+                    }
+                }
+                catch (WaitHandleCannotBeOpenedException)
+                {
+                    if (process.WaitForExit(50)) return true;
+                }
+                catch (UnauthorizedAccessException) { return false; }
+            } while (startup.ElapsedMilliseconds < 2000);
+            return false;
         }
     }
 
@@ -83,7 +251,7 @@ namespace Pinly
         private readonly StateStore store = new StateStore(StateStore.DefaultPath);
         private readonly NotifyIcon tray;
         private readonly Icon icon;
-        private readonly ContextMenuStrip menu = new ContextMenuStrip();
+        private readonly PinlyMenu menu = new PinlyMenu();
         private readonly PinManager pins;
         private readonly Tracker tracker;
         private readonly WindowPolicy policy;
@@ -105,6 +273,7 @@ namespace Pinly
             policy = new WindowPolicy(process, settings);
             tracker = new Tracker(policy, pins);
             tracker.Shutdown += BeginExit;
+            tracker.OpenSettings += OpenSettings;
             IntPtr receiver = tracker.Handle;
             quitRequest = ThreadPool.RegisterWaitForSingleObject(request,
                 (_, timedOut) => Native.PostMessage(receiver, Native.Work + 1, IntPtr.Zero, IntPtr.Zero), null, -1, false);
@@ -116,63 +285,36 @@ namespace Pinly
                 pins.Reconcile();
                 if (!pins.Busy || shutdownTime.ElapsedMilliseconds > 1800) ExitThread();
             };
-            if (settings.Hotkey && !settings.Paused && !tracker.HotkeyRegistered) HotkeyError();
+            if (KeyboardShortcut.Available && settings.Hotkey && !settings.Paused && !tracker.HotkeyRegistered) HotkeyError();
         }
+
+        internal void ShowSettingsOnStart() =>
+            Native.PostMessage(tracker.Handle, Tracker.OpenSettingsMessage, IntPtr.Zero, IntPtr.Zero);
 
         private string T(string en, string ar) => settings.Text(en, ar);
 
         private void BuildMenu()
         {
             pins.Reconcile();
-            while (menu.Items.Count > 0) menu.Items[0].Dispose();
-            menu.RightToLeft = settings.Arabic ? RightToLeft.Yes : RightToLeft.No;
-            bool dark = !SystemInformation.HighContrast && SettingsForm.Dark(settings.Theme);
-            menu.Renderer = dark ? (ToolStripRenderer)new ToolStripProfessionalRenderer(new DarkMenuColors()) : new ToolStripSystemRenderer();
-            menu.BackColor = dark ? Color.FromArgb(32, 32, 32) : SystemColors.Menu;
-            menu.ForeColor = dark ? Color.WhiteSmoke : SystemColors.MenuText;
-            menu.Items.Add(Item(settings.Paused ? T("Resume Pinly", "استئناف Pinly") : T("Pause Pinly", "إيقاف Pinly مؤقتًا"), TogglePause));
-            var available = WindowMenu(T("Pin a window", "تثبيت نافذة"));
-            available.Enabled = !settings.Paused;
-            if (available.Enabled)
-            {
-                foreach (var target in tracker.AvailableWindows())
-                    available.DropDownItems.Add(WindowItem(WindowLabel(target), () => tracker.PinWindow(target)));
-                if (available.DropDownItems.Count == 0)
-                    available.DropDownItems.Add(new ToolStripMenuItem(T("No available windows", "لا توجد نوافذ متاحة")) { Enabled = false });
-            }
-            menu.Items.Add(available);
-            var pinned = WindowMenu(T("Pinned by Pinly", "النوافذ المثبتة بواسطة Pinly"));
-            var windows = pins.Managed.ToArray();
-            foreach (var window in windows)
-            {
-                var label = T("Unpin ", "إلغاء تثبيت ") + WindowLabel(window);
-                pinned.DropDownItems.Add(WindowItem(label, () => tracker.ReleaseWindow(window)));
-            }
-            if (windows.Length == 0)
-                pinned.DropDownItems.Add(new ToolStripMenuItem(T("No managed pins", "لا توجد نوافذ مثبتة")) { Enabled = false });
-            menu.Items.Add(pinned);
-            var release = Item(T("Unpin all", "إلغاء جميع التثبيتات"), () => { pins.ReleaseAll(); tracker.RequestRefresh(); });
-            release.Enabled = windows.Length > 0 || pins.Busy;
-            menu.Items.Add(release);
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(Item(T("Settings…", "الإعدادات…"), OpenSettings));
-            menu.Items.Add(Item(T("Exit", "خروج"), BeginExit));
+            var available = settings.Paused ? Array.Empty<ToolStripMenuItem>() :
+                tracker.AvailableWindows().Select(target => PinlyMenu.Item(WindowLabel(target), () => tracker.PinWindow(target))).ToArray();
+            var pinned = pins.Managed.Select(window => PinlyMenu.Item(T("Unpin ", "إلغاء تثبيت ") + WindowLabel(window),
+                () => tracker.ReleaseWindow(window))).ToArray();
+            menu.Rebuild(settings, available, pinned, pins.Busy,
+                () => { pins.ReleaseAll(); tracker.RequestRefresh(); }, TogglePause, OpenSettings, OpenAbout, BeginExit);
         }
 
-        private ToolStripMenuItem WindowMenu(string title)
+        private void OpenAbout()
         {
-            var item = Item(title, null);
-            item.DropDown.Renderer = menu.Renderer;
-            item.DropDown.ForeColor = menu.ForeColor;
-            return item;
+            if (closing || editing) return;
+            editing = true;
+            try
+            {
+                using (var dialog = new AboutForm(settings)) dialog.ShowDialog();
+            }
+            finally { editing = false; }
         }
 
-        private ToolStripMenuItem WindowItem(string title, Action action)
-        {
-            var item = Item(title, action);
-            item.ForeColor = menu.ForeColor;
-            return item;
-        }
 
         private string WindowLabel(IntPtr window)
         {
@@ -186,37 +328,62 @@ namespace Pinly
             return title.Replace("&", "&&");
         }
 
-        private static ToolStripMenuItem Item(string label, Action click)
-        {
-            var item = new ToolStripMenuItem(label);
-            if (click != null) item.Click += delegate { click(); };
-            return item;
-        }
-
         private void TogglePause()
         {
             settings.Paused = !settings.Paused;
             if (!Save(settings)) settings.Paused = !settings.Paused;
             tracker.ApplySettings();
-            if (settings.Hotkey && !settings.Paused && !tracker.HotkeyRegistered) HotkeyError();
+            if (KeyboardShortcut.Available && settings.Hotkey && !settings.Paused && !tracker.HotkeyRegistered) HotkeyError();
         }
 
         private void OpenSettings()
         {
-            if (editing || closing) return;
+            if (closing) return;
+            if (editing)
+            {
+                Application.OpenForms.OfType<SettingsForm>().FirstOrDefault()?.Activate();
+                return;
+            }
             editing = true;
             try
             {
-                bool start = StateStore.IsStartupEnabled();
-                using (var form = new SettingsForm(settings, start))
+                string executable = Application.ExecutablePath;
+                bool start = StateStore.OwnsStartup(executable, StateStore.ReadStartup());
+                SettingsForm form = null;
+                bool Commit(Settings desired, bool startWithWindows)
+                {
+                    if (closing) return false;
+                    bool enabled = KeyboardShortcut.Available && desired.Hotkey && !desired.Paused;
+                    bool validate = desired.Shortcut != settings.Shortcut || (desired.Hotkey && !settings.Hotkey);
+                    if (KeyboardShortcut.Available && (validate || (enabled && tracker.HotkeyRegistered)) &&
+                        !tracker.Hotkey.Prepare(desired.Shortcut, true))
+                    {
+                        form.ShortcutUnavailable(desired.Shortcut);
+                        return false;
+                    }
+
+                    bool committed = false;
+                    try
+                    {
+                        string previous = StateStore.ReadStartup();
+                        bool ownsCurrent = StateStore.OwnsStartup(executable, previous);
+                        bool writeStartup = startWithWindows != start && (startWithWindows || ownsCurrent);
+                        string command = startWithWindows ? StateStore.StartupCommand(executable) : null;
+                        if (writeStartup) StateStore.SetStartupCommand(command);
+                        committed = Save(desired);
+                        if (!committed && writeStartup && StateStore.ReadStartup() == command)
+                            StateStore.SetStartupCommand(previous);
+                        return committed;
+                    }
+                    catch (UnauthorizedAccessException) { PinError("storage"); return false; }
+                    catch (System.Security.SecurityException) { PinError("storage"); return false; }
+                    catch (IOException) { PinError("storage"); return false; }
+                    finally { tracker.Hotkey.Complete(committed, enabled); }
+                }
+
+                using (form = new SettingsForm(settings, start, Commit))
                 {
                     if (form.ShowDialog() != DialogResult.OK || closing) return;
-                    if (form.StartWithWindows != start) StateStore.SetStartup(form.StartWithWindows);
-                    if (!Save(form.Result))
-                    {
-                        if (form.StartWithWindows != start) StateStore.SetStartup(start);
-                        return;
-                    }
                     policy.Settings = settings = form.Result;
                     foreach (var window in pins.Managed.ToArray())
                     {
@@ -226,7 +393,7 @@ namespace Pinly
                             pins.ReleaseWindow(window);
                     }
                     tracker.ApplySettings();
-                    if (settings.Hotkey && !settings.Paused && !tracker.HotkeyRegistered) HotkeyError();
+                    if (KeyboardShortcut.Available && settings.Hotkey && !settings.Paused && !tracker.HotkeyRegistered) HotkeyError();
                 }
             }
             catch (UnauthorizedAccessException) { PinError("storage"); }
@@ -254,7 +421,8 @@ namespace Pinly
         }
 
         private void HotkeyError() => tray.ShowBalloonTip(3500, "Pinly",
-            T("Ctrl + Alt + P is already in use.", "الاختصار Ctrl + Alt + P مستخدم بالفعل."), ToolTipIcon.Info);
+            T(KeyboardShortcut.Display(settings.Shortcut) + " is reserved or already in use.",
+                "الاختصار محجوز أو مستخدم بالفعل: " + KeyboardShortcut.Display(settings.Shortcut)), ToolTipIcon.Info);
 
         private void BeginExit()
         {
@@ -286,22 +454,4 @@ namespace Pinly
         }
     }
 
-    internal sealed class DarkMenuColors : ProfessionalColorTable
-    {
-        private static readonly Color Surface = Color.FromArgb(32, 32, 32);
-        private static readonly Color Divider = Color.FromArgb(80, 80, 80);
-        public override Color ToolStripDropDownBackground => Surface;
-        public override Color ImageMarginGradientBegin => Surface;
-        public override Color ImageMarginGradientMiddle => Surface;
-        public override Color ImageMarginGradientEnd => Surface;
-        public override Color MenuItemSelected => Color.FromArgb(65, 65, 65);
-        public override Color MenuItemSelectedGradientBegin => MenuItemSelected;
-        public override Color MenuItemSelectedGradientEnd => MenuItemSelected;
-        public override Color MenuItemPressedGradientBegin => MenuItemSelected;
-        public override Color MenuItemPressedGradientEnd => MenuItemSelected;
-        public override Color MenuItemBorder => Divider;
-        public override Color MenuBorder => Divider;
-        public override Color SeparatorDark => Divider;
-        public override Color SeparatorLight => Surface;
-    }
 }

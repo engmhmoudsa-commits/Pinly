@@ -220,9 +220,16 @@ namespace Pinly
             Color background = Color.FromArgb(pressed ? 48 : hover ? 29 : 1, palette.Ink);
             if (palette.HighContrast && hover) background = SystemColors.Highlight;
             graphics.Clear(background);
+            DrawGlyph(graphics, new Rectangle(Point.Empty, bounds.Size), dpi, palette, pinned, managed, hover);
+        }
+
+        internal static void DrawGlyph(Graphics graphics, Rectangle bounds, uint dpi, ButtonPalette palette,
+            bool pinned, bool managed, bool hover)
+        {
+            var state = graphics.Save();
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             graphics.PixelOffsetMode = PixelOffsetMode.Half;
-            graphics.TranslateTransform(bounds.Width / 2f, bounds.Height / 2f);
+            graphics.TranslateTransform(bounds.X + bounds.Width / 2f, bounds.Y + bounds.Height / 2f);
             float physical = Math.Min(WindowPolicy.Scale(17, dpi), bounds.Height - 4);
             graphics.ScaleTransform(physical / 16, physical / 16);
             graphics.RotateTransform(pinned ? 0 : 38);
@@ -256,6 +263,7 @@ namespace Pinly
                 graphics.DrawPath(pen, path);
                 graphics.DrawLine(pen, 0, 2.4f, 0, 7);
             }
+            graphics.Restore(state);
         }
 
         public void Dispose() { if (Handle != IntPtr.Zero) DestroyHandle(); }

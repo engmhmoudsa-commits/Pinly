@@ -18,6 +18,8 @@ namespace Pinly
         [DataMember] public int ButtonSize = 38;
         [DataMember] public int Offset = 2;
         [DataMember] public bool Hotkey;
+        [DataMember] public int ShortcutCode;
+        internal int Shortcut => KeyboardShortcut.IsValid(ShortcutCode) ? ShortcutCode : KeyboardShortcut.Default;
         [DataMember] public bool Paused;
         [DataMember] public List<string> Exclusions = new List<string>();
 
@@ -58,7 +60,7 @@ namespace Pinly
         {
             Directory.CreateDirectory(Path);
             string file = System.IO.Path.Combine(Path, name);
-            string temporary = file + ".tmp";
+            string temporary = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
                 using (var stream = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
@@ -66,26 +68,47 @@ namespace Pinly
                     new DataContractJsonSerializer(typeof(T)).WriteObject(stream, value);
                     stream.Flush(true);
                 }
-                // Replace by an atomic rename on the same volume and wait for the write to complete.
-                if (!Native.MoveFileEx(temporary, file, 0x9))
-                    throw new IOException("Could not commit Pinly's local state.", new Win32Exception(Marshal.GetLastWin32Error()));
+                // A transient file scanner or another reader may briefly prevent the atomic rename.
+                for (int attempt = 0; ; attempt++)
+                {
+                    if (Native.MoveFileEx(temporary, file, 0x9)) return;
+                    int error = Marshal.GetLastWin32Error();
+                    if (attempt == 3 || (error != 5 && error != 32 && error != 33))
+                        throw new IOException("Could not commit Pinly's local state.", new Win32Exception(error));
+                    System.Threading.Thread.Sleep(12);
+                }
             }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            finally
+            {
+                try { File.Delete(temporary); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
 
-        internal static bool IsStartupEnabled()
+        internal static string ReadStartup()
         {
             using (var key = Registry.CurrentUser.OpenSubKey(RunKey))
-                return key?.GetValue("Pinly") is string;
+                return key?.GetValue("Pinly") as string;
         }
 
-        internal static void SetStartup(bool enabled)
+        internal static string StartupCommand(string executable) => "\"" + executable + "\"";
+
+        internal static bool OwnsStartup(string executable, string command) =>
+            string.Equals(StartupCommand(executable), command, StringComparison.OrdinalIgnoreCase);
+
+        internal static void SetStartupCommand(string command)
         {
             using (var key = Registry.CurrentUser.CreateSubKey(RunKey))
             {
-                if (enabled) key.SetValue("Pinly", "\"" + System.Windows.Forms.Application.ExecutablePath + "\"");
-                else key.DeleteValue("Pinly", false);
+                if (command == null) key.DeleteValue("Pinly", false);
+                else key.SetValue("Pinly", command);
             }
+        }
+
+        internal static void RemoveOwnedStartup(string executable)
+        {
+            if (OwnsStartup(executable, ReadStartup())) SetStartupCommand(null);
         }
     }
 }
